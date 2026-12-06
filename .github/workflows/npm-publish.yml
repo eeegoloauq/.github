@@ -1,0 +1,50 @@
+name: npm publish
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Node.js version to use.
+        required: false
+        type: string
+        default: "24"
+      check-command:
+        description: Verification command to run before publishing.
+        required: false
+        type: string
+        default: "npm test"
+      access:
+        description: npm package access level.
+        required: false
+        type: string
+        default: "public"
+    secrets:
+      NPM_TOKEN:
+        description: Optional fallback token when OIDC trusted publishing is not configured.
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      # OIDC trusted publishing needs npm >= 11.5.1.
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - env:
+          CHECK_CMD: ${{ inputs.check-command }}
+        run: bash -c "$CHECK_CMD"
+      - env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_ACCESS: ${{ inputs.access }}
+        run: npm publish --access "$NPM_ACCESS"

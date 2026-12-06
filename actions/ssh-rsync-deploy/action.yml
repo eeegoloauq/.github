@@ -1,0 +1,76 @@
+name: SSH rsync deploy
+description: Configure SSH key and known_hosts, optionally rsync sources, and run a remote deploy command.
+
+inputs:
+  host:
+    description: Remote SSH host.
+    required: true
+  port:
+    description: Remote SSH port.
+    required: false
+    default: "22"
+  user:
+    description: Remote SSH user.
+    required: true
+  key:
+    description: Private SSH key contents.
+    required: true
+  hostkey:
+    description: Public host key line (type + key) for known_hosts.
+    required: true
+  excludes:
+    description: Newline-separated rsync exclude patterns.
+    required: false
+    default: ""
+  command:
+    description: Remote command to run over SSH after syncing (empty to skip).
+    required: false
+    default: deploy
+  sync:
+    description: Whether to rsync the working directory before running command.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SSH_HOST: ${{ inputs.host }}
+        SSH_PORT: ${{ inputs.port }}
+        SSH_USER: ${{ inputs.user }}
+        DEPLOY_KEY: ${{ inputs.key }}
+        SSH_HOSTKEY: ${{ inputs.hostkey }}
+        EXCLUDES: ${{ inputs.excludes }}
+        REMOTE_CMD: ${{ inputs.command }}
+        DO_SYNC: ${{ inputs.sync }}
+      run: |
+        set -euo pipefail
+        pkgs=()
+        command -v ssh >/dev/null 2>&1 || pkgs+=(openssh-client)
+        if [ "$DO_SYNC" = "true" ]; then
+          command -v rsync >/dev/null 2>&1 || pkgs+=(rsync)
+        fi
+        if [ "${#pkgs[@]}" -gt 0 ]; then
+          apt-get update -qq && apt-get install -y -qq "${pkgs[@]}" >/dev/null
+        fi
+
+        install -d -m 700 ~/.ssh
+        printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy
+        chmod 600 ~/.ssh/deploy
+        printf '%s %s\n' "$SSH_HOST" "$SSH_HOSTKEY" > ~/.ssh/known_hosts
+
+        ssh_cmd=(ssh -i "$HOME/.ssh/deploy" -p "$SSH_PORT" -o IdentitiesOnly=yes)
+
+        if [ "$DO_SYNC" = "true" ]; then
+          rsync_args=(-az --delete)
+          while IFS= read -r pattern; do
+            [ -n "$pattern" ] || continue
+            rsync_args+=("--exclude=$pattern")
+          done <<< "$EXCLUDES"
+          rsync "${rsync_args[@]}" -e "${ssh_cmd[*]}" ./ "${SSH_USER}@${SSH_HOST}:"
+        fi
+
+        if [ -n "$REMOTE_CMD" ]; then
+          "${ssh_cmd[@]}" "${SSH_USER}@${SSH_HOST}" "$REMOTE_CMD"
+        fi

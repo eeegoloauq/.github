@@ -1,0 +1,41 @@
+name: Prune older prereleases
+description: Delete GitHub prereleases superseded by the current release or newer beta.
+
+inputs:
+  tag:
+    description: Newly published tag (defaults to github.ref_name).
+    required: false
+    default: ${{ github.ref_name }}
+  tag-prefix:
+    description: Only consider prerelease tags starting with this prefix.
+    required: false
+    default: v
+  token:
+    description: GitHub token with contents:write permission.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        TAG: ${{ inputs.tag }}
+        PREFIX: ${{ inputs.tag-prefix }}
+      run: |
+        set -euo pipefail
+        current="${TAG#"$PREFIX"}"
+        current="${current%%-*}"
+
+        gh release list --repo "$GITHUB_REPOSITORY" --limit 200 \
+          --json tagName,isPrerelease \
+          --jq '.[] | select(.isPrerelease) | .tagName' |
+        while read -r tag; do
+          case "$tag" in "${PREFIX}"*) ;; *) continue ;; esac
+          [ "$tag" = "$TAG" ] && continue
+          base="${tag#"$PREFIX"}"
+          base="${base%%-*}"
+          [ "$(printf '%s\n' "$base" "$current" | sort -V | tail -1)" = "$current" ] || continue
+          gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
+        done

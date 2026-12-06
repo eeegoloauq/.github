@@ -1,0 +1,91 @@
+name: GHCR publish
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Full image name (defaults to ghcr.io/<repository>).
+        required: false
+        type: string
+        default: ""
+      context:
+        description: Docker build context path.
+        required: false
+        type: string
+        default: "."
+      dockerfile:
+        description: Path to Dockerfile/Containerfile (defaults to <context>/Dockerfile).
+        required: false
+        type: string
+        default: ""
+      platforms:
+        description: Target platforms for multi-arch builds.
+        required: false
+        type: string
+        default: "linux/amd64,linux/arm64"
+      tag:
+        description: Tag ref to check out and derive image tags from.
+        required: false
+        type: string
+        default: ""
+      cache:
+        description: Use GitHub Actions build cache.
+        required: false
+        type: boolean
+        default: true
+      build-args:
+        description: Newline-separated Docker build-args.
+        required: false
+        type: string
+        default: ""
+      labels:
+        description: Extra newline-separated OCI labels.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ inputs.image || format('ghcr.io/{0}', github.repository) }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.tag || github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag || github.ref_name }},enable=${{ !contains(inputs.tag || github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ !contains(inputs.tag || github.ref_name, '-') }}
+            type=raw,value=beta,enable=${{ contains(inputs.tag || github.ref_name, '-') }}
+          labels: ${{ inputs.labels }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ inputs.build-args }}
+          cache-from: ${{ inputs.cache && 'type=gha' || '' }}
+          cache-to: ${{ inputs.cache && 'type=gha,mode=max' || '' }}

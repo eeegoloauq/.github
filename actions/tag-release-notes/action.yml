@@ -1,0 +1,76 @@
+name: Tag release notes
+description: Extract annotated tag notes with SSH/PGP signatures stripped.
+
+inputs:
+  tag:
+    description: Tag name to read (defaults to github.ref_name).
+    required: false
+    default: ${{ github.ref_name }}
+  mode:
+    description: "'full' for subject and body, or 'subject' for the first line only."
+    required: false
+    default: full
+  output:
+    description: Destination file path for the extracted notes.
+    required: false
+    default: ${{ runner.temp }}/notes.md
+  append-file:
+    description: Optional Markdown file to append after a blank line.
+    required: false
+    default: ""
+
+outputs:
+  path:
+    description: Path to the written release notes file.
+    value: ${{ steps.extract.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: extract
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        MODE: ${{ inputs.mode }}
+        OUT: ${{ inputs.output }}
+        APPEND_FILE: ${{ inputs.append-file }}
+      run: |
+        set -euo pipefail
+        git config --global --add safe.directory "$PWD"
+        git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+
+        case "$MODE" in
+          full)    fmt='%(contents:subject)%0a%0a%(contents:body)' ;;
+          subject) fmt='%(contents:subject)' ;;
+          *)
+            echo "::error::unsupported mode '$MODE' (expected 'full' or 'subject')"
+            exit 1
+            ;;
+        esac
+
+        mkdir -p "$(dirname "$OUT")"
+        git tag -l --format="$fmt" "$TAG" | awk '
+          BEGIN { in_sig = 0 }
+          /-----BEGIN (SSH|PGP) SIGNATURE-----/ {
+            sub(/-----BEGIN (SSH|PGP) SIGNATURE-----.*$/, "")
+            if (length($0) > 0) lines[++n] = $0
+            in_sig = 1
+            next
+          }
+          in_sig && /-----END (SSH|PGP) SIGNATURE-----/ {
+            in_sig = 0
+            next
+          }
+          !in_sig { lines[++n] = $0 }
+          END {
+            while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+            for (i = 1; i <= n; i++) print lines[i]
+          }
+        ' > "$OUT"
+
+        if [ -n "$APPEND_FILE" ]; then
+          if [ -s "$OUT" ]; then printf '\n' >> "$OUT"; fi
+          cat "$APPEND_FILE" >> "$OUT"
+        fi
+
+        echo "path=$OUT" >> "$GITHUB_OUTPUT"
