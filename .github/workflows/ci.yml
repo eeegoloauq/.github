@@ -1,0 +1,141 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate YAML syntax
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          paths = sorted(
+              glob.glob("actions/*/action.yml")
+              + glob.glob(".github/workflows/*.yml")
+          )
+          assert paths, "no action or workflow files found"
+          for p in paths:
+              with open(p, encoding="utf-8") as f:
+                  yaml.safe_load(f)
+              print("OK:", p)
+          PY
+
+      - name: Run actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color
+
+  test-actions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create synthetic signed tags
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          mktag() {
+            local name="$1" body="$2"
+            local obj
+            obj=$(printf 'object %s\ntype commit\ntag %s\ntagger Test <test@example.com> 1700000000 +0000\n\n%s' "$commit" "$name" "$body" | git hash-object -t tag -w --stdin)
+            git update-ref "refs/tags/$name" "$obj"
+          }
+          sig=$'-----BEGIN SSH SIGNATURE-----\nAAAABBBBCCCC\n-----END SSH SIGNATURE-----\n'
+          mktag test-newline "$(printf 'Headline\n\n- Item A.\n%s' "$sig")"
+          mktag test-glued   "$(printf 'Headline\n\n- Glued item.%s' "$sig")"
+          mktag test-single  "$(printf 'Single line headline\n%s' "$sig")"
+
+      - id: t_newline
+        uses: ./actions/tag-release-notes
+        with:
+          tag: test-newline
+          output: ${{ runner.temp }}/newline.md
+
+      - id: t_glued
+        uses: ./actions/tag-release-notes
+        with:
+          tag: test-glued
+          output: ${{ runner.temp }}/glued.md
+
+      - id: t_single
+        uses: ./actions/tag-release-notes
+        with:
+          tag: test-single
+          output: ${{ runner.temp }}/single.md
+
+      - id: t_subject
+        uses: ./actions/tag-release-notes
+        with:
+          tag: test-glued
+          mode: subject
+          output: ${{ runner.temp }}/subject.md
+
+      - name: Verify tag-release-notes outputs
+        env:
+          F_NEWLINE: ${{ steps.t_newline.outputs.path }}
+          F_GLUED: ${{ steps.t_glued.outputs.path }}
+          F_SINGLE: ${{ steps.t_single.outputs.path }}
+          F_SUBJECT: ${{ steps.t_subject.outputs.path }}
+        run: |
+          set -euo pipefail
+          diff -u <(printf 'Headline\n\n- Item A.\n') "$F_NEWLINE"
+          diff -u <(printf 'Headline\n\n- Glued item.\n') "$F_GLUED"
+          diff -u <(printf 'Single line headline\n') "$F_SINGLE"
+          diff -u <(printf 'Headline\n') "$F_SUBJECT"
+
+      - name: Create sample AppStream XML
+        run: |
+          cat > "$RUNNER_TEMP/app.metainfo.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <component type="desktop-application">
+            <releases>
+              <release version="1.2.0~beta.2" date="2026-12-06">
+                <description>
+                  <p>Fixed</p>
+                  <p xml:lang="ru">Исправлено</p>
+                  <ul>
+                    <li>Crash on startup.</li>
+                    <li xml:lang="ru">Падение при запуске.</li>
+                  </ul>
+                </description>
+              </release>
+              <release version="1.2.0~beta.1" date="2026-12-05">
+                <description>
+                  <p>Added</p>
+                  <ul>
+                    <li>New keyboard shortcut.</li>
+                  </ul>
+                </description>
+              </release>
+            </releases>
+          </component>
+          XML
+
+      - id: t_appstream
+        uses: ./actions/appstream-notes
+        with:
+          metainfo: ${{ runner.temp }}/app.metainfo.xml
+          version: v1.2.0-beta.2
+          headline-file: ${{ steps.t_subject.outputs.path }}
+          output: ${{ runner.temp }}/appstream.md
+
+      - name: Verify appstream-notes output
+        env:
+          F_APPSTREAM: ${{ steps.t_appstream.outputs.path }}
+        run: |
+          set -euo pipefail
+          diff -u <(printf 'Headline\n\n## Added\n\n- New keyboard shortcut.\n\n## Fixed\n\n- Crash on startup.\n') "$F_APPSTREAM"

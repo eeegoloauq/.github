@@ -1,0 +1,46 @@
+name: AppStream release notes
+description: Render grouped Markdown release notes from an AppStream metainfo XML file.
+
+inputs:
+  metainfo:
+    description: Path to the AppStream *.metainfo.xml file.
+    required: true
+  version:
+    description: Release version or v-prefixed tag (defaults to github.ref_name).
+    required: false
+    default: ${{ github.ref_name }}
+  headline-file:
+    description: Optional file whose contents are prepended as a headline before the notes.
+    required: false
+    default: ""
+  output:
+    description: Destination file path for the rendered Markdown.
+    required: false
+    default: ${{ runner.temp }}/notes.md
+
+outputs:
+  path:
+    description: Path to the written release notes file.
+    value: ${{ steps.render.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: render
+      shell: bash
+      env:
+        METAINFO: ${{ inputs.metainfo }}
+        VERSION: ${{ inputs.version }}
+        HEADLINE_FILE: ${{ inputs.headline-file }}
+        OUT: ${{ inputs.output }}
+        SCRIPT: ${{ github.action_path }}/render.py
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "$OUT")"
+        : > "$OUT"
+        if [ -n "$HEADLINE_FILE" ] && [ -s "$HEADLINE_FILE" ]; then
+          cat "$HEADLINE_FILE" >> "$OUT"
+          printf '\n' >> "$OUT"
+        fi
+        python3 "$SCRIPT" "$METAINFO" "$VERSION" >> "$OUT"
+        echo "path=$OUT" >> "$GITHUB_OUTPUT"
