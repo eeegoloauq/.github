@@ -33,8 +33,13 @@ on:
         required: false
         type: boolean
         default: true
+      pass-version-arg:
+        description: Pass VERSION=<semver> (without leading v) as a Docker build-arg.
+        required: false
+        type: boolean
+        default: false
       build-args:
-        description: Newline-separated Docker build-args.
+        description: Extra newline-separated Docker build-args.
         required: false
         type: string
         default: ""
@@ -86,6 +91,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: ${{ inputs.build-args }}
+          build-args: |
+            ${{ inputs.pass-version-arg && format('VERSION={0}', steps.meta.outputs.version) || '' }}
+            ${{ inputs.build-args }}
           cache-from: ${{ inputs.cache && 'type=gha' || '' }}
           cache-to: ${{ inputs.cache && 'type=gha,mode=max' || '' }}
